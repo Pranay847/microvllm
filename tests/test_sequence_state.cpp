@@ -137,5 +137,60 @@ TEST(SequenceStatePrefill, ChunkedGenerationProducesIdenticalOutput) {
     EXPECT_EQ(whole->usage().prompt_tokens, chunked->usage().prompt_tokens);
 }
 
+// Records each delta separately, so a test can see where the stream was cut.
+class DeltaSink final : public ITokenSink {
+public:
+    std::vector<std::string> deltas;
+    void on_text(std::string_view d) override { deltas.emplace_back(d); }
+    void on_finish(FinishReason, const Usage&) override {}
+    void on_error(std::string_view) override {}
+    [[nodiscard]] bool cancelled() const override { return false; }
+};
+
+// Feed `bytes` one byte-token at a time (the mock engine's tokenization), as a real
+// engine does with byte-fallback pieces, then finish cleanly.
+std::vector<std::string> stream_bytes(const std::string& bytes, RequestSpec spec = spec_with("p")) {
+    MockModelEngine engine(MockModelEngine::Config{.response = ""});
+    DeltaSink       sink;
+    SequenceState   state(0, std::move(spec), sink, engine.tokenize("p", true));
+    for (const char c : bytes) {
+        const GenStep step{.seq = 0, .token = static_cast<Token>(static_cast<unsigned char>(c)),
+                           .is_eog = false};
+        if (!state.accept(engine, step)) {
+            break;
+        }
+    }
+    (void)state.accept(engine, GenStep{.seq = 0, .token = 0, .is_eog = true});
+    state.finish();
+    return sink.deltas;
+}
+
+TEST(SequenceStateUtf8, MultiByteCharactersAreNeverSplitAcrossDeltas) {
+    const std::string text = "a\xC3\xA9\xE2\x82\xAC\xF0\x9F\x98\x80z";  // a é € 😀 z
+    const auto        deltas = stream_bytes(text);
+    const std::vector<std::string> expected = {"a", "\xC3\xA9", "\xE2\x82\xAC",
+                                               "\xF0\x9F\x98\x80", "z"};
+    EXPECT_EQ(deltas, expected) << "each delta must end on a character boundary";
+}
+
+TEST(SequenceStateUtf8, InvalidBytesPassThroughInsteadOfBeingHeldForever) {
+    // A stray continuation byte and a bare 0xFF can never become valid; holding them
+    // back would stall the stream, so they go out as soon as they arrive.
+    const auto deltas = stream_bytes("\x80\xFFok");
+    const std::vector<std::string> expected = {"\x80", "\xFF", "o", "k"};
+    EXPECT_EQ(deltas, expected);
+}
+
+TEST(SequenceStateUtf8, CharacterBoundaryHoldbackComposesWithStopStrings) {
+    RequestSpec spec = spec_with("p");
+    spec.stop        = {"\xC3\xA9!"};  // "é!"
+    const auto deltas = stream_bytes("x\xC3\xA9y\xC3\xA9!tail", spec);
+    std::string joined;
+    for (const auto& d : deltas) {
+        joined += d;
+    }
+    EXPECT_EQ(joined, "x\xC3\xA9y") << "output stops before the stop string, nothing after";
+}
+
 }  // namespace
 }  // namespace microvllm

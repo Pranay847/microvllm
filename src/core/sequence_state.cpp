@@ -29,6 +29,29 @@ std::size_t max_stop_len(const std::vector<std::string>& stops) {
     return m;
 }
 
+// Largest n' <= n such that text[0, n') does not end partway through a UTF-8 character.
+// Engines may return a multi-byte character split across several token pieces; emitting
+// a delta that ends mid-character would hand the sink (and the JSON encoder behind
+// /generate/stream) bytes that are not valid UTF-8 on their own. Invalid sequences are
+// passed through unchanged -- holding them back would never complete them.
+std::size_t utf8_boundary(const std::string& text, std::size_t n) {
+    std::size_t i    = n;
+    std::size_t cont = 0;
+    while (i > 0 && cont < 3 && (static_cast<unsigned char>(text[i - 1]) & 0xC0U) == 0x80U) {
+        --i;
+        ++cont;
+    }
+    if (i == 0) {
+        return n;
+    }
+    const auto        lead = static_cast<unsigned char>(text[i - 1]);
+    const std::size_t len  = (lead & 0xE0U) == 0xC0U   ? 2
+                             : (lead & 0xF0U) == 0xE0U ? 3
+                             : (lead & 0xF8U) == 0xF0U ? 4
+                                                       : 1;
+    return (len > 1 && cont + 1 < len) ? i - 1 : n;
+}
+
 }  // namespace
 
 SequenceState::SequenceState(SeqId seq, RequestSpec spec, ITokenSink& sink,
@@ -81,10 +104,11 @@ BatchItem SequenceState::decode_item() const {
 }
 
 std::size_t SequenceState::safe_prefix() const {
-    if (holdback_ == 0) {
-        return text_.size();
+    std::size_t n = text_.size();
+    if (holdback_ != 0) {
+        n = n >= holdback_ - 1 ? n - (holdback_ - 1) : 0;
     }
-    return text_.size() >= holdback_ - 1 ? text_.size() - (holdback_ - 1) : 0;
+    return utf8_boundary(text_, n);
 }
 
 void SequenceState::flush_upto(std::size_t upto) {
