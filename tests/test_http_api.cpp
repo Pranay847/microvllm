@@ -84,5 +84,26 @@ TEST(HttpApi, ErrorResponseCarriesMessage) {
     EXPECT_NE(body.find("prompt is required"), std::string::npos);
 }
 
+TEST(HttpApi, InvalidUtf8InGeneratedTextIsReplacedNotThrown) {
+    // max_tokens can cut generation after the first byte of a multi-byte character, so
+    // the final text is not guaranteed to be valid UTF-8. Every encoder that carries
+    // generated text must still produce a body, with U+FFFD standing in for the bad byte.
+    const std::string truncated = "caf\xC3";  // "café" cut after the first byte of é
+    const std::string fffd      = "\xEF\xBF\xBD";
+    Usage u;
+    u.prompt_tokens     = 1;
+    u.completion_tokens = 4;
+
+    std::string body;
+    ASSERT_NO_THROW(body = make_generate_response(truncated, FinishReason::kMaxTokens, u));
+    EXPECT_NE(body.find("caf" + fffd), std::string::npos) << body;
+
+    ASSERT_NO_THROW(body = make_stream_delta("\xFF"));
+    EXPECT_EQ(body, R"({"text":")" + fffd + R"("})");
+
+    ASSERT_NO_THROW(body = make_error_response("bad \xC3 byte"));
+    EXPECT_NE(body.find("bad " + fffd + " byte"), std::string::npos) << body;
+}
+
 }  // namespace
 }  // namespace microvllm

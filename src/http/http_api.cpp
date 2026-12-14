@@ -8,6 +8,18 @@ namespace microvllm {
 
 using nlohmann::json;
 
+namespace {
+
+// Serialize with invalid UTF-8 replaced by U+FFFD rather than throwing. Generated text
+// is raw engine bytes: a max_tokens cut, a cancel, or a stop string can land partway
+// through a multi-byte character, and json::dump() would otherwise throw type_error
+// 316 -- turning a successful generation into a 500 or a broken SSE stream.
+std::string dump(const json& j) {
+    return j.dump(-1, ' ', false, json::error_handler_t::replace);
+}
+
+}  // namespace
+
 RequestSpec parse_generate_request(std::string_view body) {
     json j;
     try {
@@ -90,12 +102,12 @@ std::string make_generate_response(std::string_view text, FinishReason reason, c
              {"total_tokens", usage.total_tokens()},
          }},
     };
-    return j.dump();
+    return dump(j);
 }
 
 std::string make_error_response(std::string_view message) {
     const json j = {{"error", message}};
-    return j.dump();
+    return dump(j);
 }
 
 std::string make_request_log(RequestId id, const GenResult& result) {
@@ -117,12 +129,12 @@ std::string make_request_log(RequestId id, const GenResult& result) {
         {"total_ms", round2(t.total_ms())},
         {"output_tokens_per_sec", round2(t.output_tokens_per_sec(result.usage.completion_tokens))},
     };
-    return j.dump();
+    return dump(j);
 }
 
 std::string make_stream_delta(std::string_view delta) {
     const json j = {{"text", delta}};
-    return j.dump();
+    return dump(j);
 }
 
 std::string make_stream_done(FinishReason reason, const Usage& usage) {
@@ -135,7 +147,7 @@ std::string make_stream_done(FinishReason reason, const Usage& usage) {
              {"total_tokens", usage.total_tokens()},
          }},
     };
-    return j.dump();
+    return dump(j);
 }
 
 }  // namespace microvllm
