@@ -2,6 +2,8 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdint>
+#include <limits>
 #include <string>
 
 namespace microvllm {
@@ -103,6 +105,25 @@ TEST(HttpApi, InvalidUtf8InGeneratedTextIsReplacedNotThrown) {
 
     ASSERT_NO_THROW(body = make_error_response("bad \xC3 byte"));
     EXPECT_NE(body.find("bad " + fffd + " byte"), std::string::npos) << body;
+}
+
+TEST(HttpApi, IntegerFieldsOutsideTheir32BitRangeAreRejectedNotWrapped) {
+    // Each of these used to be truncated by a static_cast: max_tokens 2^32 became 0,
+    // and top_k 2^31 became negative, which silently disables top-k sampling.
+    EXPECT_THROW(parse_generate_request(R"({"prompt":"x","max_tokens":4294967296})"), BadRequest);
+    EXPECT_THROW(parse_generate_request(R"({"prompt":"x","seed":18446744073709551615})"),
+                 BadRequest);
+    EXPECT_THROW(parse_generate_request(R"({"prompt":"x","top_k":2147483648})"), BadRequest);
+    EXPECT_THROW(parse_generate_request(R"({"prompt":"x","top_k":-2147483649})"), BadRequest);
+
+    // The boundaries themselves are accepted.
+    const RequestSpec s = parse_generate_request(
+        R"({"prompt":"x","max_tokens":4294967295,"seed":4294967295,"top_k":-2147483648})");
+    EXPECT_EQ(s.max_tokens, 4294967295U);
+    EXPECT_EQ(s.sampling.seed, 4294967295U);
+    EXPECT_EQ(s.sampling.top_k, std::numeric_limits<std::int32_t>::min());
+    EXPECT_EQ(parse_generate_request(R"({"prompt":"x","top_k":2147483647})").sampling.top_k,
+              std::numeric_limits<std::int32_t>::max());
 }
 
 }  // namespace

@@ -3,6 +3,8 @@
 #include <nlohmann/json.hpp>
 
 #include <cmath>
+#include <cstdint>
+#include <limits>
 
 namespace microvllm {
 
@@ -16,6 +18,19 @@ namespace {
 // 316 -- turning a successful generation into a 500 or a broken SSE stream.
 std::string dump(const json& j) {
     return j.dump(-1, ' ', false, json::error_handler_t::replace);
+}
+
+// json::get<std::uint32_t>() is a static_cast, so 4294967296 would silently become 0.
+bool fits_u32(const json& v) {
+    return v.get<std::uint64_t>() <= std::numeric_limits<std::uint32_t>::max();
+}
+
+bool fits_i32(const json& v) {
+    if (v.is_number_unsigned()) {
+        return v.get<std::uint64_t>() <=
+               static_cast<std::uint64_t>(std::numeric_limits<std::int32_t>::max());
+    }
+    return v.get<std::int64_t>() >= std::numeric_limits<std::int32_t>::min();
 }
 
 }  // namespace
@@ -42,8 +57,8 @@ RequestSpec parse_generate_request(std::string_view body) {
 
     // Optional scalars. Wrong types are reported rather than silently coerced.
     if (auto it = j.find("max_tokens"); it != j.end()) {
-        if (!it->is_number_unsigned()) {
-            throw BadRequest("\"max_tokens\" must be a non-negative integer");
+        if (!it->is_number_unsigned() || !fits_u32(*it)) {
+            throw BadRequest("\"max_tokens\" must be a non-negative 32-bit integer");
         }
         spec.max_tokens = it->get<std::uint32_t>();
     }
@@ -60,14 +75,14 @@ RequestSpec parse_generate_request(std::string_view body) {
         spec.sampling.top_p = it->get<float>();
     }
     if (auto it = j.find("top_k"); it != j.end()) {
-        if (!it->is_number_integer()) {
-            throw BadRequest("\"top_k\" must be an integer");
+        if (!it->is_number_integer() || !fits_i32(*it)) {
+            throw BadRequest("\"top_k\" must be a 32-bit integer");
         }
         spec.sampling.top_k = it->get<std::int32_t>();
     }
     if (auto it = j.find("seed"); it != j.end()) {
-        if (!it->is_number_unsigned()) {
-            throw BadRequest("\"seed\" must be a non-negative integer");
+        if (!it->is_number_unsigned() || !fits_u32(*it)) {
+            throw BadRequest("\"seed\" must be a non-negative 32-bit integer");
         }
         spec.sampling.seed = it->get<std::uint32_t>();
     }
